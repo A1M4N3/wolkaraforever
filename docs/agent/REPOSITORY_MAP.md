@@ -40,6 +40,7 @@ repository root.
 | `Bridge/` | Battery Saver policy, presentation pacing, display rate, local-service retry and the enrolment reference, overlaid into `authorization/App/`, `translation/Metal/` and `translation/AppKit/`. |
 | `CoreAudio/` | `AKAudioModel`, the game's sound without iOS's audio device layer, overlaid into `translation/AKSupport/` and `launcher/WoW/`. |
 | `Chat/` | The chat composer, overlaid into `translation/AppKit/`. |
+| `LocalSigning/` | `ContainerBuilder`, the unsigned Local signing page container in plain C, overlaid into `runtime/`; its tests run on the host against `tools/build_signed_container.py`. |
 | `NetworkHealth/` | The opt-in anonymous TCP health counter, overlaid into `runtime/`. |
 | `AppKit/` | Its test only; the AppKit adapter sources live in `Touch/` and `Chat/`. |
 | `Addons/` | The packaged add-on artifact the launcher installs. |

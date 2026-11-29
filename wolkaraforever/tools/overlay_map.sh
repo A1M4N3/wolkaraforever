@@ -140,6 +140,18 @@ intent() {
         echo "$f $dst $(intent "$dst")"
     done
     echo "#"
+    echo "# LocalSigning: the on-device builder of the unsigned Local signing page container,"
+    echo "# plain C beside runtime/SignedImage.c that checks what it builds. Its tests run on the"
+    echo "# host from the repository (wolkaraforever/tools/test_container_builder.sh) against"
+    echo "# tools/build_signed_container.py, so they are not part of the prepared tree."
+    git ls-files wolkaraforever/LocalSigning | while read -r f; do
+        case "$f" in
+            wolkaraforever/LocalSigning/tests/*) echo "# host-side test, not overlaid: $f"; continue;;
+            *) dst=runtime/${f#wolkaraforever/LocalSigning/};;
+        esac
+        echo "$f $dst $(intent "$dst")"
+    done
+    echo "#"
     echo "# Input: any button, on any controller, in one stream (diagnostic)"
     git ls-files wolkaraforever/Input | while read -r f; do
         case "$f" in

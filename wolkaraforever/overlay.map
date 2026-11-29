@@ -246,6 +246,15 @@ wolkaraforever/NetworkHealth/NetworkHealth.h runtime/NetworkHealth.h add
 wolkaraforever/NetworkHealth/NetworkHealth.m runtime/NetworkHealth.m add
 wolkaraforever/NetworkHealth/tests/test_network_health.m tests/test_network_health.m add
 #
+# LocalSigning: the on-device builder of the unsigned Local signing page container,
+# plain C beside runtime/SignedImage.c that checks what it builds. Its tests run on the
+# host from the repository (wolkaraforever/tools/test_container_builder.sh) against
+# tools/build_signed_container.py, so they are not part of the prepared tree.
+wolkaraforever/LocalSigning/ContainerBuilder.c runtime/ContainerBuilder.c add
+wolkaraforever/LocalSigning/ContainerBuilder.h runtime/ContainerBuilder.h add
+# host-side test, not overlaid: wolkaraforever/LocalSigning/tests/container_builder_driver.c
+# host-side test, not overlaid: wolkaraforever/LocalSigning/tests/test_container_builder.py
+#
 # Input: any button, on any controller, in one stream (diagnostic)
 wolkaraforever/Input/ControllerCommandIngress.h launcher/Input/ControllerCommandIngress.h add
 wolkaraforever/Input/ControllerCommandIngress.m launcher/Input/ControllerCommandIngress.m add
