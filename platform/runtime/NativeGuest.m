@@ -22,6 +22,7 @@ static NativeCodeMemory local_quarantine;
 #include "GuestWait.h"
 #include "GuestWaitTrace.h"
 #include "SignedImage.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <mach-o/loader.h>
 #import <objc/objc-exception.h>
@@ -98,6 +99,9 @@ static struct {
     SIImage image;              // container's final __TEXT; arena offset 0 is guest.base
     uintptr_t shadow_size;      // leading __TEXT bytes held anonymously during unpack
 } signed_image;
+// --capture-text: the rewritten range is forced to end at the first
+// initializer's page, and the unpacked __TEXT is saved instead of verified.
+static bool capture_text;
 bool ng_use_local_authorization(void) {
 #if TOLKARA_INTEGRATED_AUTH
     if(atomic_load(&initialization_attempted) || atomic_load(&use_signed_image)) return false;
@@ -479,6 +483,57 @@ static size_t shadow_part(const void *destination, size_t size) {
     if (!signed_image.shadow || offset>=signed_image.shadow_size) return 0;
     return signed_image.shadow_size-offset<size ? signed_image.shadow_size-offset : size;
 }
+static bool write_all(int fd, const unsigned char *bytes, uint64_t size) {
+    while (size) {
+        ssize_t n=write(fd,bytes,size>(1u<<30)?(size_t)1<<30:(size_t)size);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) return false;
+        bytes+=n; size-=(uint64_t)n;
+    }
+    return true;
+}
+// The unpacked shadow from the arena, then the container's remaining pages
+// (the on-disk ones in capture mode): exactly the image size, the input
+// build_signed_container.py takes as --capture. Never replaces a file.
+static bool write_capture(const char *prefix) {
+    uint64_t shadow=signed_image.shadow_size, size=signed_image.image.size;
+    const unsigned char *parts[2]={guest.arena.executable,signed_image.image.bytes+shadow};
+    uint64_t lengths[2]={shadow,size-shadow};
+    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
+    for (int i=0;i<2;i++)
+        for (uint64_t done=0;done<lengths[i];) {
+            CC_LONG n=(CC_LONG)(lengths[i]-done>(1u<<30)?1u<<30:lengths[i]-done);
+            CC_SHA256_Update(&ctx,parts[i]+done,n); done+=n;
+        }
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH]; char hex[2*CC_SHA256_DIGEST_LENGTH+1];
+    CC_SHA256_Final(hash,&ctx);
+    for (int i=0;i<CC_SHA256_DIGEST_LENGTH;i++) snprintf(hex+2*i,3,"%02x",hash[i]);
+    NSString *directory=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/LocalSigning"];
+    [NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:NULL];
+    // Logged only by name: the home path carries the app's container identifier.
+    char name[128], temporary[1024], target[1024];
+    snprintf(name,sizeof name,"%s-%s.bin",prefix,hex);
+    snprintf(temporary,sizeof temporary,"%s/.%s-%d.tmp",directory.fileSystemRepresentation,prefix,getpid());
+    snprintf(target,sizeof target,"%s/%s",directory.fileSystemRepresentation,name);
+    int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+    if (fd<0) { LOG("[signed-image] capture: cannot create a temporary file for %s errno=%d\n",name,errno); return false; }
+    bool written=write_all(fd,parts[0],lengths[0]) && write_all(fd,parts[1],lengths[1]) && !fsync(fd);
+    int code=errno;
+    if (close(fd)) { written=false; code=errno; }
+    if (!written) { LOG("[signed-image] capture: writing %s failed errno=%d\n",name,code); unlink(temporary); return false; }
+    // link fails with EEXIST rather than replacing; the name is the content's hash.
+    int linked=link(temporary,target);
+    code=errno;
+    unlink(temporary);
+    if (linked && code!=EEXIST) { LOG("[signed-image] capture: cannot name %s errno=%d\n",name,code); return false; }
+    if (linked) LOG("[signed-image] capture: %s already exists, identical by its sha256; kept as is\n",name);
+    int folder=open(directory.fileSystemRepresentation,O_RDONLY);
+    if (folder<0 || fsync(folder)) LOG("[signed-image] capture: directory fsync failed errno=%d\n",errno);
+    if (folder>=0) close(folder);
+    LOG("[signed-image] capture written: Documents/LocalSigning/%s size=%llu sha256=%s shadow end=+%#llx arena base=%p slide=%#llx\n",
+        name,(unsigned long long)size,hex,(unsigned long long)shadow,guest.arena.executable,(unsigned long long)guest.slide);
+    return true;
+}
 // Guest memcpy/memmove into __TEXT: shadow bytes are written, signed bytes must
 // regenerate identically. The signed part is verified first, before the shadow
 // write can overwrite its overlapping source; memmove handles overlap.
@@ -592,7 +647,18 @@ static int guest_mprotect(void *address, size_t size, int prot) {
     // Local signing: shadow pages are plain writable anonymous memory; signed
     // pages already have their final protection by construction.
     if (inside_exec(address,size)) {
-        if (inside_shadow(address,size)) return mprotect(address,size,PROT_READ|PROT_WRITE);
+        if (inside_shadow(address,size)) {
+            // The unpacker marks its finished code executable: a capture taken
+            // here survives an initializer that crashes afterwards.
+            static bool checkpoint;
+            if (capture_text && (prot & PROT_EXEC) && !checkpoint) {
+                checkpoint=true;
+                LOG("[signed-image] capture checkpoint at mprotect(preferred=%#llx,%#zx,%d)\n",
+                    (unsigned long long)(guest.base+((uintptr_t)address-(uintptr_t)guest.arena.executable)),size,prot);
+                write_capture("capture-checkpoint");
+            }
+            return mprotect(address,size,PROT_READ|PROT_WRITE);
+        }
         return 0;
     }
     // Keep executable backing RX; imported stores/copies use its shared RW view.
@@ -618,8 +684,19 @@ static void *guest_mmap(void *address, size_t size, int prot, int flags, int fd,
     if(trace_memory_operations()) LOG("[native] mmap(%p,%#zx,%d,%#x,%d,%lld)\n",address,size,prot,flags,fd,(long long)offset);
     if (inside_exec(address,size) && (flags & MAP_ANON) && (flags & MAP_PRIVATE) &&
         fd == -1 && offset == 0 && !((uintptr_t)address % GM_PAGE_SIZE) && size && !(size % GM_PAGE_SIZE)) {
-        if (inside_shadow(address,size)) {
+        size_t shadow=shadow_part(address,size);
+        if (capture_text)
+            LOG("[signed-image] mmap preferred=%#llx size=%#zx prot=%d flags=%#x: %s\n",
+                (unsigned long long)(guest.base+((uintptr_t)address-(uintptr_t)guest.arena.executable)),size,prot,flags,
+                shadow==size?"wholly shadow":shadow?"split across the shadow end":"wholly signed");
+        if (shadow==size) {
             memset(address,0,size);
+            return address;
+        }
+        if (shadow) {
+            memset(address,0,shadow);
+            LOG("[signed-image] anonymous remap across the shadow end: %#zx shadow bytes zeroed, %#zx signed bytes kept\n",
+                shadow,size-shadow);
             return address;
         }
         // The unpacker's MAP_JIT re-map of a signed range is a no-op: the
@@ -1420,6 +1497,16 @@ static bool signed_image_prepare(uint64_t end, char *error, size_t error_size) {
     if (!si_locate_image(info.dli_fbase, v1, final, &image, error, error_size) ||
         !si_match_guest(&image, &guest.image, error, error_size) ||
         !si_shadow_size(&image, &guest.image, &shadow_size, error, error_size)) goto fail;
+    if (capture_text) {
+        if (shadow_size) {
+            snprintf(error, error_size, "capture mode needs a container equal to the on-disk __TEXT; this one differs up to +%#llx",
+                (unsigned long long)shadow_size); goto fail;
+        }
+        shadow_size = (guest.image.first_initializer - guest.base) / GM_PAGE_SIZE * GM_PAGE_SIZE;
+        if (!shadow_size) { snprintf(error, error_size, "capture mode: the first initializer lies in the first __TEXT page"); goto fail; }
+        LOG("[signed-image] capture mode: shadow size %#llx computed, overridden to %#llx (the first initializer's page, +%#llx)\n",
+            0ULL, (unsigned long long)shadow_size, (unsigned long long)(guest.image.first_initializer - guest.base));
+    }
     LOG("[signed-image] container matches the guest: %llu __TEXT pages, header and load commands identical\n",
         (unsigned long long)(image.size / GM_PAGE_SIZE));
     arena = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
@@ -1604,6 +1691,14 @@ static bool register_objc_image(const char *name, const struct mach_header *head
     load_image(name,header);
     return true;
 }
+// Capture mode: a fixup into __TEXT puts this launch's slide into the captured
+// bytes, and one into the signed suffix is never staged at all.
+typedef struct { uint64_t low, high; size_t rebases, binds; } TextFixups;
+static void count_text_fixup(uint64_t address, uint64_t value, const char *symbol, void *context) {
+    TextFixups *fixups=context; (void)value;
+    if (address<fixups->low || address>=fixups->high) return;
+    if (symbol) fixups->binds++; else fixups->rebases++;
+}
 // A carried library's own initializers, already relocated.
 static bool run_initializers(const GuestImage *image, uint64_t slide, const char *name,
                              int argc, const char **argv, const char **env, const char **apple) {
@@ -1684,6 +1779,11 @@ bool ng_initialize(const char *path, const char *frameworks, const char *library
     if (jit_probe) total+=(size_t)getpagesize();
     bool arena_ready;
     bool signed_backend=atomic_load(&use_signed_image);
+    capture_text=[NSProcessInfo.processInfo.arguments containsObject:@"--capture-text"];
+    if (capture_text && !signed_backend) { LOG("[signed-image] --capture-text ignored: it needs Local signing\n"); capture_text=false; }
+    if (capture_text)
+        LOG("[signed-image] capture mode (--capture-text): the first initializer unpacks onto anonymous pages up to its own page; "
+            "the resulting __TEXT is saved to Documents/LocalSigning and the guest stops there\n");
     // The signed container is captured from one executable's own pages.
     // Nothing but the signed pages executes there: no code pool.
     if (signed_backend && pool_size) {
@@ -1890,8 +1990,12 @@ bool ng_initialize(const char *path, const char *frameworks, const char *library
         LOG("[native] %s rebases=%zu binds=%zu\n",library->install_name,library_stats.rebases,library_stats.binds);
     }
     GuestBinder binder={.image=&guest.image,.path=guest.path,.host=guest.libraries};
-    if (!gf_apply(&guest.image,guest.slide,resolve,&binder,&stats,error,sizeof error)) { LOG("[native] fixups failed: %s\n",error); goto done; }
+    TextFixups text_fixups={guest.base,guest.base+signed_image.image.size};
+    if (!gf_apply_observed(&guest.image,guest.slide,resolve,&binder,capture_text?count_text_fixup:NULL,&text_fixups,&stats,error,sizeof error)) {
+        LOG("[native] fixups failed: %s\n",error); goto done;
+    }
     LOG("[native] resolved rebases=%zu binds=%zu\n",stats.rebases,stats.binds);
+    if (capture_text) LOG("[signed-image] fixups inside __TEXT: rebases=%zu binds=%zu\n",text_fixups.rebases,text_fixups.binds);
     LOG("[native] stubs=%u of %u\n",gs_used(),gs_capacity());
     if (!setup_tls(&guest.image,guest.slide,"the application")) goto done;
     // Carried libraries get the treatment dyld gives them.
@@ -1996,6 +2100,12 @@ bool ng_initialize(const char *path, const char *frameworks, const char *library
             startup_count(1);
         }
         ok=true;
+        if (capture_text) {
+            ok=write_capture("capture");
+            LOG("[signed-image] capture mode stopped the guest after the first initializer: no page restore, ObjC registration, "
+                "further initializers or guest entry\n");
+            goto done;
+        }
         if (signed_image.active && !signed_image.shadow)
             LOG("[signed-image] no rewritten range: every __TEXT page was signed before the initializer; no unpack verification or restore needed\n");
         if (signed_image.shadow) {
