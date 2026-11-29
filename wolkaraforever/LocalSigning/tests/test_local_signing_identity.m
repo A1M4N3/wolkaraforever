@@ -31,7 +31,8 @@ static void ExpectRefusal(id result, NSError *error, NSErrorDomain domain, NSInt
 
 static void CheckArguments(void) {
     NSString *problem = @"stale";
-    CHECK(![LSContainerJob containerNameFromArguments:@[@"app", @"--execution-mode=local-signing"] problem:&problem] && !problem,
+    NSArray *plain = @[@"app", @"--execution-mode=local-signing"];
+    CHECK(![LSContainerJob containerNameFromArguments:plain problem:&problem] && !problem,
           "no --sign-container is no name and no problem");
     NSString *name = [LSContainerJob containerNameFromArguments:@[@"app", @"--sign-container=page.unsigned.dylib"] problem:&problem];
     CHECK([name isEqualToString:@"page.unsigned.dylib"] && !problem, "one --sign-container gives its name");
@@ -50,7 +51,8 @@ static void CheckArguments(void) {
         snprintf(message, sizeof message, "%s is refused with a problem", refused[i].what);
         CHECK(!name && [problem containsString:LSContainerArgumentPrefix], message);
     }
-    CHECK(![LSContainerJob containerNameFromArguments:@[@"--sign-container=a", @"--sign-container=a"] problem:NULL],
+    NSArray *repeated = @[@"--sign-container=a", @"--sign-container=a"];
+    CHECK(![LSContainerJob containerNameFromArguments:repeated problem:NULL],
           "a refusal without a problem pointer still refuses");
     CHECK(LSIsPlainContainerName(@"page-container.unsigned.dylib") && !LSIsPlainContainerName(nil) &&
           !LSIsPlainContainerName(@"") && !LSIsPlainContainerName(@"a/b") && !LSIsPlainContainerName(@".hidden"),
