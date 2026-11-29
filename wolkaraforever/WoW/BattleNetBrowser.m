@@ -18,14 +18,13 @@
 }
 
 + (WKWebsiteDataStore *)signInDataStore {
-    // Isolated from add-on browsing and kept in memory only (hardened local build):
-    // the Battle.net web session can mint new launch tickets, so it is never written
-    // to disk and ends with this process. WebKit owns the cookies; the launcher never
-    // reads or exports their values. One store per process so a cancelled attempt
-    // can be retried without signing in again.
+    // The Battle.net web session lives in its own persistent WebKit store, separate from
+    // add-on browsing, so the player stays signed in across launches. "Clear sign-in"
+    // (clearSavedSignInWithCompletion:) wipes it. WebKit owns the cookies; the launcher
+    // never reads or exports their values.
     static WKWebsiteDataStore *store;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ store=WKWebsiteDataStore.nonPersistentDataStore; });
+    dispatch_once(&once, ^{ store=[WKWebsiteDataStore dataStoreForIdentifier:[[NSUUID alloc] initWithUUIDString:@"6B1F2C3A-9E4D-4F7A-8C21-5D3B7A9E0F14"]]; });
     return store;
 }
 + (void)clearSavedSignInWithCompletion:(void (^)(void))completion {
