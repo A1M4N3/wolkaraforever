@@ -70,6 +70,13 @@ jobs:
         # package_ipa.sh refuses the switch that would leave them out.
         run: wolkaraforever/tools/package_ipa.sh "$IPA"
 
+      # At this tag package_ipa.sh writes into build/platform/ whatever path it is given.
+      - name: Bring the .ipa to the workspace root
+        if: steps.plan.outputs.skip != 'true'
+        run: |
+          [ -f "$IPA" ] || cp "build/platform/$IPA" "$IPA"
+          ls -l "$IPA"
+
       - name: Verify the .ipa is what a source build produces
         if: steps.plan.outputs.skip != 'true'
         run: wolkaraforever/tools/verify_ipa.sh "$IPA"
