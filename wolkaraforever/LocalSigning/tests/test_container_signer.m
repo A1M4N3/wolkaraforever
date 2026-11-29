@@ -10,7 +10,7 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #import <CommonCrypto/CommonCrypto.h>
-#include "LSContainerSigner.h"
+#import "LSContainerSigner.h"
 
 static int failures;
 static int checks;
@@ -199,11 +199,24 @@ static void ExpectError(BOOL ok, NSError *error, LSContainerSignerError code, co
     CHECK(!ok && [error.domain isEqualToString:LSContainerSignerErrorDomain] && error.code == code, message);
 }
 
+// Prepares a signer and signs `input`, the way LSContainerJob does without the keychain.
+static NSData *Sign(NSData *input, SecKeyRef key, NSData *leaf, NSArray<NSData *> *chain, NSString *identifier,
+                    NSData **cdhash, NSError **error) {
+    LSContainerSigner *signer = [LSContainerSigner signerWithKey:key leafCertificate:leaf certificates:chain
+                                                       identifier:identifier error:error];
+    return [signer signContainer:input cdhash:cdhash error:error];
+}
+
+static BOOL HasHiddenFile(NSString *directory) {
+    for (NSString *name in Listing(directory)) if ([name hasPrefix:@"."]) return YES;
+    return NO;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3) { fprintf(stderr, "usage: %s <unsigned dylib> <output directory>\n", argv[0]); return 2; }
-        NSString *fixture = @(argv[1]), *out = @(argv[2]);
-        NSData *input = [NSData dataWithContentsOfFile:fixture];
+        NSString *out = @(argv[2]);
+        NSData *input = [NSData dataWithContentsOfFile:@(argv[1])];
         CHECK(input.length > 32, "the fixture is readable");
         if (!input.length) return 1;
 
@@ -222,79 +235,65 @@ int main(int argc, char **argv) {
         NSArray<NSData *> *chain = @[root, inter];
 
         LSCertificateSummary *summary = [LSCertificateSummary summaryOfCertificate:rsaLeaf];
-        CHECK(summary && [summary.teamIdentifier isEqualToString:team] && summary.codeSigning &&
+        CHECK(summary && [summary.teamIdentifier isEqualToString:team] && summary.codeSigning && !summary.expired &&
               summary.sha1Fingerprint.length == 40, "a leaf summarises with its Team ID, EKU and fingerprint");
+        CHECK([LSCertificateSummary summaryOfCertificate:expired].expired, "an expired leaf summarises as expired");
         CHECK(![LSCertificateSummary summaryOfCertificate:[NSData dataWithBytes:"\x30\x03\x02\x01\x01" length:5]],
               "a non-certificate has no summary");
 
         // --- Signing, both key types ------------------------------------------------------
-        NSString *rsaOut = [out stringByAppendingPathComponent:@"rsa.dylib"];
-        NSString *cdhash = nil;
+        NSData *cdhash = nil;
         NSError *error = nil;
-        BOOL ok = LSSignContainerWithKey(fixture, rsaOut, rsaLeafKey, rsaLeaf, chain, LSPageContainerIdentifier, &cdhash, &error);
-        CHECK(ok, error.localizedDescription.UTF8String ?: "RSA signing succeeds");
-        CHECK(cdhash.length == 64, "the CodeDirectory hash comes back as 64 hex digits");
-        NSData *rsaSigned = [NSData dataWithContentsOfFile:rsaOut];
-        if (ok && rsaSigned) CheckShape(rsaSigned, input, @[inter, root, rsaLeaf], "RSA");
-        CHECK([[NSData dataWithContentsOfFile:fixture] isEqualToData:input], "the input is never modified");
-        NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:rsaOut error:NULL];
-        CHECK(([attributes[NSFilePosixPermissions] unsignedShortValue] & 0777) == 0644, "the output is written 0644");
-
-        NSString *ecOut = [out stringByAppendingPathComponent:@"ec.dylib"];
+        NSData *rsaSigned = Sign(input, rsaLeafKey, rsaLeaf, chain, LSPageContainerIdentifier, &cdhash, &error);
+        CHECK(rsaSigned != nil, error.localizedDescription.UTF8String ?: "RSA signing succeeds");
+        CHECK(cdhash.length == 32, "the CodeDirectory hash comes back as 32 bytes");
+        if (rsaSigned) CheckShape(rsaSigned, input, @[inter, root, rsaLeaf], "RSA");
         error = nil;
-        ok = LSSignContainerWithKey(fixture, ecOut, ecLeafKey, ecLeaf, chain, LSPageContainerIdentifier, NULL, &error);
-        CHECK(ok, error.localizedDescription.UTF8String ?: "P-256 signing succeeds");
-        NSData *ecSigned = [NSData dataWithContentsOfFile:ecOut];
-        if (ok && ecSigned) CheckShape(ecSigned, input, @[inter, root, ecLeaf], "P-256");
+        NSData *ecSigned = Sign(input, ecLeafKey, ecLeaf, chain, LSPageContainerIdentifier, NULL, &error);
+        CHECK(ecSigned != nil, error.localizedDescription.UTF8String ?: "P-256 signing succeeds");
+        if (ecSigned) CheckShape(ecSigned, input, @[inter, root, ecLeaf], "P-256");
+        CHECK(Sign(input, rsaLeafKey, rsaLeaf, @[inter], LSPageContainerIdentifier, NULL, NULL) != nil,
+              "signing with the intermediate alone succeeds; the root is optional");
+        LSContainerSigner *reused = [LSContainerSigner signerWithKey:rsaLeafKey leafCertificate:rsaLeaf
+                                                        certificates:chain identifier:LSPageContainerIdentifier error:NULL];
+        CHECK([reused signContainer:input cdhash:NULL error:NULL] && [reused signContainer:input cdhash:NULL error:NULL],
+              "one prepared signer signs more than one container");
+        CHECK(LSWriteFileAtomically(rsaSigned, [out stringByAppendingPathComponent:@"rsa.dylib"], NULL) &&
+              LSWriteFileAtomically(ecSigned, [out stringByAppendingPathComponent:@"ec.dylib"], NULL),
+              "the signed containers are written for the wrapper's checks");
 
-        // Without a root among the candidates the intermediate still goes in; the root is optional.
-        NSString *noRootOut = [out stringByAppendingPathComponent:@"no-root.dylib"];
-        ok = LSSignContainerWithKey(fixture, noRootOut, rsaLeafKey, rsaLeaf, @[inter], LSPageContainerIdentifier, NULL, &error);
-        CHECK(ok, "signing with the intermediate alone succeeds");
-        [NSFileManager.defaultManager removeItemAtPath:noRootOut error:NULL];
-
-        // --- Refusals ---------------------------------------------------------------------
-        NSString *scratch = [out stringByAppendingPathComponent:@"scratch"];
-        [NSFileManager.defaultManager createDirectoryAtPath:scratch withIntermediateDirectories:NO attributes:nil error:NULL];
-        NSString *target = [scratch stringByAppendingPathComponent:@"page-container.dylib"];
-        NSData *previous = [@"the container that was here before" dataUsingEncoding:NSUTF8StringEncoding];
-        [previous writeToFile:target atomically:NO];
-        NSString *(^write)(NSString *, NSData *) = ^NSString *(NSString *name, NSData *data) {
-            NSString *path = [scratch stringByAppendingPathComponent:name];
-            [data writeToFile:path atomically:NO];
-            return path;
-        };
+        // --- Refusals of the container ----------------------------------------------------
         NSMutableData *fat = [input mutableCopy];
         memcpy(fat.mutableBytes, "\xca\xfe\xba\xbe", 4);
         NSMutableData *x86 = [input mutableCopy];
         memcpy((uint8_t *)x86.mutableBytes + 4, "\x07\x00\x00\x01", 4);
+        NSMutableData *executable = [input mutableCopy];
+        memcpy((uint8_t *)executable.mutableBytes + 12, "\x02\x00\x00\x00", 4);
         NSMutableData *badCommand = [input mutableCopy];
         memset((uint8_t *)badCommand.mutableBytes + 36, 0xff, 4); // first load command's cmdsize
         NSMutableData *hugeCommands = [input mutableCopy];
         memset((uint8_t *)hugeCommands.mutableBytes + 20, 0x7f, 4); // sizeofcmds past the end
         NSMutableData *dirtyPad = [input mutableCopy];
         ((uint8_t *)dirtyPad.mutableBytes)[32 + LE32((const uint8_t *)input.bytes + 20)] = 0x5a;
-        struct { const char *what; NSString *path; } malformed[] = {
-            { "an empty file", write(@"empty", [NSData data]) },
-            { "a truncated header", write(@"short", [input subdataWithRange:NSMakeRange(0, 20)]) },
-            { "a fat file", write(@"fat", fat) },
-            { "a non-arm64 file", write(@"x86", x86) },
-            { "a malformed load command", write(@"badcmd", badCommand) },
-            { "load commands past the end", write(@"hugecmds", hugeCommands) },
-            { "a truncated file", write(@"truncated", [input subdataWithRange:NSMakeRange(0, input.length - 64)]) },
-            { "a dirty header pad", write(@"dirtypad", dirtyPad) },
-            { "an already signed container", rsaOut },
+        struct { const char *what; NSData *data; } malformed[] = {
+            { "an empty file", [NSData data] },
+            { "a truncated header", [input subdataWithRange:NSMakeRange(0, 20)] },
+            { "a fat file", fat },
+            { "a non-arm64 file", x86 },
+            { "an executable instead of a dylib", executable },
+            { "a malformed load command", badCommand },
+            { "load commands past the end", hugeCommands },
+            { "a truncated file", [input subdataWithRange:NSMakeRange(0, input.length - 64)] },
+            { "a dirty header pad", dirtyPad },
+            { "an already signed container", rsaSigned ?: [NSData data] },
         };
         for (size_t i = 0; i < sizeof malformed / sizeof malformed[0]; i++) {
             error = nil;
-            ok = LSSignContainerWithKey(malformed[i].path, target, rsaLeafKey, rsaLeaf, chain, LSPageContainerIdentifier,
-                                        NULL, &error);
-            ExpectError(ok, error, LSContainerSignerErrorMalformedInput, malformed[i].what);
+            NSData *result = Sign(malformed[i].data, rsaLeafKey, rsaLeaf, chain, LSPageContainerIdentifier, NULL, &error);
+            ExpectError(result != nil, error, LSContainerSignerErrorMalformedInput, malformed[i].what);
         }
-        error = nil;
-        ok = LSSignContainerWithKey([scratch stringByAppendingPathComponent:@"absent"], target, rsaLeafKey, rsaLeaf, chain,
-                                    LSPageContainerIdentifier, NULL, &error);
-        ExpectError(ok, error, LSContainerSignerErrorUnreadableInput, "a missing input");
+
+        // --- Refusals of the identity -----------------------------------------------------
         struct { const char *what; NSData *leaf; NSArray *candidates; NSString *identifier; LSContainerSignerError code; } identity[] = {
             { "a leaf without the code-signing EKU", noEKU, chain, LSPageContainerIdentifier, LSContainerSignerErrorIdentity },
             { "an expired leaf", expired, chain, LSPageContainerIdentifier, LSContainerSignerErrorIdentity },
@@ -308,41 +307,51 @@ int main(int argc, char **argv) {
         };
         for (size_t i = 0; i < sizeof identity / sizeof identity[0]; i++) {
             error = nil;
-            ok = LSSignContainerWithKey(fixture, target, rsaLeafKey, identity[i].leaf, identity[i].candidates,
-                                        identity[i].identifier, NULL, &error);
-            ExpectError(ok, error, identity[i].code, identity[i].what);
+            LSContainerSigner *signer = [LSContainerSigner signerWithKey:rsaLeafKey leafCertificate:identity[i].leaf
+                                                            certificates:identity[i].candidates
+                                                              identifier:identity[i].identifier error:&error];
+            ExpectError(signer != nil, error, identity[i].code, identity[i].what);
         }
         // A key Security cannot sign with is refused with an error, never exited on.
         SecKeyRef publicOnly = SecKeyCopyPublicKey(ecLeafKey);
         error = nil;
-        ok = LSSignContainerWithKey(fixture, target, publicOnly, ecLeaf, chain, LSPageContainerIdentifier, NULL, &error);
-        CHECK(!ok && (error.code == LSContainerSignerErrorIdentity || error.code == LSContainerSignerErrorSignature),
+        LSContainerSigner *unusable = [LSContainerSigner signerWithKey:publicOnly leafCertificate:ecLeaf certificates:chain
+                                                            identifier:LSPageContainerIdentifier error:&error];
+        NSData *withPublicKey = unusable ? [unusable signContainer:input cdhash:NULL error:&error] : nil;
+        CHECK(!withPublicKey && (error.code == LSContainerSignerErrorIdentity || error.code == LSContainerSignerErrorSignature),
               "a public key in place of the private one is refused");
         CFRelease(publicOnly);
-
-        CHECK([[NSData dataWithContentsOfFile:target] isEqualToData:previous],
-              "no refusal touches the container already in place");
-        NSArray *names = Listing(scratch);
-        BOOL leftovers = NO;
-        for (NSString *name in names) if ([name hasPrefix:@"."]) leftovers = YES;
-        CHECK(!leftovers, "no refusal leaves a temporary file behind");
+        CHECK([[NSData dataWithContentsOfFile:@(argv[1])] isEqualToData:input], "the input file is never modified");
 
         // --- Writing ----------------------------------------------------------------------
+        NSString *scratch = [out stringByAppendingPathComponent:@"scratch"];
+        [NSFileManager.defaultManager createDirectoryAtPath:scratch withIntermediateDirectories:NO attributes:nil error:NULL];
+        NSString *target = [scratch stringByAppendingPathComponent:@"page-container.dylib"];
+        [[@"the container that was here before" dataUsingEncoding:NSUTF8StringEncoding] writeToFile:target atomically:NO];
         error = nil;
-        ok = LSSignContainerWithKey(fixture, target, rsaLeafKey, rsaLeaf, chain, LSPageContainerIdentifier, NULL, &error);
-        NSData *replaced = [NSData dataWithContentsOfFile:target];
-        CHECK(ok && ![replaced isEqualToData:previous] && replaced.length == rsaSigned.length,
-              "a signing replaces the container in place of the old one");
-        names = Listing(scratch);
-        leftovers = NO;
-        for (NSString *name in names) if ([name hasPrefix:@"."]) leftovers = YES;
-        CHECK(!leftovers, "a signing leaves no temporary file behind");
+        CHECK(LSWriteFileAtomically(rsaSigned, target, &error) &&
+              [[NSData dataWithContentsOfFile:target] isEqualToData:rsaSigned],
+              "a write replaces the container already in place");
+        NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:target error:NULL];
+        CHECK(([attributes[NSFilePosixPermissions] unsignedShortValue] & 0777) == 0644, "the output is written 0644");
+        CHECK(!HasHiddenFile(scratch), "a write leaves no temporary file behind");
         error = nil;
-        ok = LSSignContainerWithKey(fixture, [out stringByAppendingPathComponent:@"absent/page-container.dylib"], rsaLeafKey,
-                                    rsaLeaf, chain, LSPageContainerIdentifier, NULL, &error);
-        ExpectError(ok, error, LSContainerSignerErrorWrite, "an output directory that does not exist");
+        CHECK(LSWriteFileAtomically(rsaSigned, [scratch stringByAppendingPathComponent:@"fresh.dylib"], &error),
+              "a write creates a file that was not there");
+        error = nil;
+        BOOL wrote = LSWriteFileAtomically(rsaSigned, [out stringByAppendingPathComponent:@"absent/page-container.dylib"], &error);
+        ExpectError(wrote, error, LSContainerSignerErrorWrite, "an output directory that does not exist");
         CHECK(![NSFileManager.defaultManager fileExistsAtPath:[out stringByAppendingPathComponent:@"absent"]],
               "a failed write creates nothing");
+        NSString *locked = [out stringByAppendingPathComponent:@"locked"];
+        [NSFileManager.defaultManager createDirectoryAtPath:locked withIntermediateDirectories:NO
+                                                 attributes:@{NSFilePosixPermissions: @0555} error:NULL];
+        error = nil;
+        wrote = LSWriteFileAtomically(rsaSigned, [locked stringByAppendingPathComponent:@"page-container.dylib"], &error);
+        ExpectError(wrote, error, LSContainerSignerErrorWrite, "a directory that cannot be written");
+        CHECK([error.localizedDescription containsString:@"ermission"], "the write error names the system's reason");
+        [NSFileManager.defaultManager setAttributes:@{NSFilePosixPermissions: @0755} ofItemAtPath:locked error:NULL];
+        [NSFileManager.defaultManager removeItemAtPath:locked error:NULL];
         [NSFileManager.defaultManager removeItemAtPath:scratch error:NULL];
 
         CFRelease(rootKey); CFRelease(interKey); CFRelease(rsaLeafKey); CFRelease(ecLeafKey);

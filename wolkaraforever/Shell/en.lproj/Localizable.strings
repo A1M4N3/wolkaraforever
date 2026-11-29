@@ -933,3 +933,9 @@
 "localSigning.error.noIdentity" = "No signing identity is stored. Import one in Settings first.";
 "localSigning.error.noContainer" = "There is no %@ in Documents/LocalSigning.";
 "localSigning.error.badName" = "The container must be a file name inside Documents/LocalSigning.";
+"localSigning.error.unreadableContainer" = "The container file could not be read.";
+"localSigning.error.notContainer" = "This file is not an unsigned arm64 page container.";
+"localSigning.error.identityUnusable" = "The stored identity cannot sign: it has expired, or the Apple certificate that issued it is missing.";
+"localSigning.error.keyDenied" = "Face ID, Touch ID or the passcode was not confirmed, so nothing was signed. Try again and confirm it.";
+"localSigning.error.signingFailed" = "The keychain could not make the signature. Try again; if it keeps failing, import the identity again.";
+"localSigning.error.writeFailed" = "The signed container could not be saved in Documents/LocalSigning. The previous container is unchanged.";

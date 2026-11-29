@@ -1,6 +1,5 @@
 #import "LSSigningIdentity.h"
 
-#import "LSContainerSigner.h"
 #import "../App/WKLocalization.h"
 #import "../App/WolkaraForeverLog.h"
 #import <Security/Security.h>
@@ -10,39 +9,11 @@ NSErrorDomain const LSSigningIdentityErrorDomain = @"LSSigningIdentityErrorDomai
 // Every keychain item of the identity carries this label, so one query finds them all and
 // nothing else in the app's keychain (the saved game password, add-on credentials) is touched.
 static NSString *const ItemLabel = @"local.wolkaraforever.local-signing";
-// The record outside the keychain: fingerprint, Team ID and expiry, never the key or the .p12.
-static NSString *const RecordDefaultsKey = @"WolkaraForever.LocalSigning.Identity";
-static NSString *const RecordFingerprint = @"fingerprint";
-static NSString *const RecordTeam = @"team";
-static NSString *const RecordNotAfter = @"notAfter";
-static NSString *const ArgumentPrefix = @"--sign-container=";
-static NSString *const UnsignedContainerName = @"page-container.unsigned.dylib";
-static NSString *const SignedContainerName = @"page-container.dylib";
+static NSString *const FingerprintDefaultsKey = @"WolkaraForever.LocalSigning.Identity";
 // Apple's public WWDR G3 intermediate and Apple Root CA, in the app bundle. trustd on iOS does
 // not build a chain from an app's keychain, and a .p12 exported from Keychain Access often
 // carries the leaf alone, while the CMS signature has to embed the intermediate.
 static NSString *const BundledCertificates[] = { @"AppleWWDRCAG3", @"AppleRootCA" };
-
-@interface LSSigningIdentitySummary ()
-- (instancetype)initWithCommonName:(NSString *)commonName team:(NSString *)team notAfter:(NSDate *)notAfter
-                       fingerprint:(NSString *)fingerprint;
-@end
-
-@implementation LSSigningIdentitySummary
-- (instancetype)initWithCommonName:(NSString *)commonName team:(NSString *)team notAfter:(NSDate *)notAfter
-                       fingerprint:(NSString *)fingerprint {
-    if ((self = [super init])) {
-        _commonName = [commonName copy];
-        _teamIdentifier = [team copy];
-        _notAfter = notAfter;
-        _sha1Fingerprint = [fingerprint copy];
-    }
-    return self;
-}
-- (BOOL)isExpired {
-    return [self.notAfter compare:[NSDate date]] == NSOrderedAscending;
-}
-@end
 
 static NSError *IdentityError(LSSigningIdentityError code, NSString *message) {
     return [NSError errorWithDomain:LSSigningIdentityErrorDomain code:code
@@ -63,28 +34,51 @@ static NSDictionary *ItemQuery(CFStringRef itemClass) {
              (__bridge id)kSecAttrSynchronizable: @NO};
 }
 
-static void DeleteItems(void) {
-    SecItemDelete((__bridge CFDictionaryRef)ItemQuery(kSecClassKey));
-    SecItemDelete((__bridge CFDictionaryRef)ItemQuery(kSecClassCertificate));
-}
-
 // The stored certificates, leaf and chain alike, as DER.
-static NSArray<NSData *> *StoredCertificates(void) {
+static OSStatus StoredCertificates(NSArray<NSData *> **certificates) {
+    *certificates = @[];
     NSMutableDictionary *query = [ItemQuery(kSecClassCertificate) mutableCopy];
     query[(__bridge id)kSecReturnData] = @YES;
     query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
     CFTypeRef result = NULL;
-    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &result) != errSecSuccess || !result) return @[];
-    NSArray *items = CFBridgingRelease(result);
-    return [items isKindOfClass:NSArray.class] ? items : @[];
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    NSArray *items = result ? CFBridgingRelease(result) : nil;
+    if (status == errSecSuccess && [items isKindOfClass:NSArray.class]) *certificates = items;
+    return status;
 }
 
-static LSCertificateSummary *StoredLeaf(NSString *fingerprint) {
-    for (NSData *der in StoredCertificates()) {
-        LSCertificateSummary *summary = [LSCertificateSummary summaryOfCertificate:der];
-        if ([summary.sha1Fingerprint isEqualToString:fingerprint]) return summary;
+// A keychain item as its class and persistent reference, which is how an exact item is deleted
+// again without touching another one under the same label.
+static NSArray<NSDictionary *> *ItemsUnderLabel(void) {
+    NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+    for (id itemClass in @[(__bridge id)kSecClassKey, (__bridge id)kSecClassCertificate]) {
+        NSMutableDictionary *query = [ItemQuery((__bridge CFStringRef)itemClass) mutableCopy];
+        query[(__bridge id)kSecReturnPersistentRef] = @YES;
+        query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+        CFTypeRef result = NULL;
+        if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &result) != errSecSuccess || !result) continue;
+        for (NSData *reference in (NSArray *)CFBridgingRelease(result))
+            [items addObject:@{(__bridge id)kSecClass: itemClass, (__bridge id)kSecValuePersistentRef: reference}];
     }
-    return nil;
+    return items;
+}
+
+static void DeleteItems(NSArray<NSDictionary *> *items) {
+    for (NSDictionary *item in items) SecItemDelete((__bridge CFDictionaryRef)item);
+}
+
+// Adds `value` under the label and returns it as ItemsUnderLabel describes it.
+static OSStatus AddItem(CFStringRef itemClass, id value, NSDictionary *protection, NSDictionary **added) {
+    NSMutableDictionary *item = [ItemQuery(itemClass) mutableCopy];
+    [item addEntriesFromDictionary:protection];
+    item[(__bridge id)kSecValueRef] = value;
+    item[(__bridge id)kSecReturnPersistentRef] = @YES;
+    CFTypeRef reference = NULL;
+    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, &reference);
+    NSData *persistent = reference ? CFBridgingRelease(reference) : nil;
+    if (added) *added = persistent ? @{(__bridge id)kSecClass: (__bridge id)itemClass,
+                                       (__bridge id)kSecValuePersistentRef: persistent} : nil;
+    return status;
 }
 
 // The certificates this app was installed with. Nil when the build carries no profile, which
@@ -98,10 +92,10 @@ static NSArray<NSData *> *ProfileDeveloperCertificates(void) {
     NSData *open = [@"<?xml" dataUsingEncoding:NSASCIIStringEncoding];
     NSData *close = [@"</plist>" dataUsingEncoding:NSASCIIStringEncoding];
     NSRange start = [profile rangeOfData:open options:0 range:NSMakeRange(0, profile.length)];
-    if (start.location == NSNotFound) return nil;
+    if (start.location == NSNotFound) return @[];
     NSRange end = [profile rangeOfData:close options:0
                                  range:NSMakeRange(start.location, profile.length - start.location)];
-    if (end.location == NSNotFound) return nil;
+    if (end.location == NSNotFound) return @[];
     NSData *plist = [profile subdataWithRange:NSMakeRange(start.location, NSMaxRange(end) - start.location)];
     NSDictionary *content = [NSPropertyListSerialization propertyListWithData:plist options:0 format:NULL error:NULL];
     NSArray *certificates = [content isKindOfClass:NSDictionary.class] ? content[@"DeveloperCertificates"] : nil;
@@ -119,12 +113,8 @@ static NSArray<NSData *> *BundledChain(void) {
     return certificates;
 }
 
-static OSStatus AddItem(NSDictionary *item) {
-    return SecItemAdd((__bridge CFDictionaryRef)item, NULL);
-}
-
-// The stored identity's keychain reference, matched by fingerprint so an identity some other
-// part of the app might add can never be the one that signs.
+// The stored identity, matched by fingerprint so an identity some other part of the app might
+// add can never be the one that signs.
 static SecIdentityRef CopyStoredIdentity(NSString *fingerprint) {
     NSDictionary *query = @{(__bridge id)kSecClass: (__bridge id)kSecClassIdentity,
                             (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll,
@@ -144,34 +134,47 @@ static SecIdentityRef CopyStoredIdentity(NSString *fingerprint) {
     return NULL;
 }
 
-@implementation LSSigningIdentityStore
-
-+ (NSString *)containerDirectory {
-    NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    return [documents stringByAppendingPathComponent:@"LocalSigning"];
-}
-+ (NSString *)unsignedContainerPath {
-    return [self.containerDirectory stringByAppendingPathComponent:UnsignedContainerName];
-}
-+ (NSString *)signedContainerPath {
-    return [self.containerDirectory stringByAppendingPathComponent:SignedContainerName];
-}
-
-+ (LSSigningIdentitySummary *)storedIdentity {
-    NSDictionary *record = [NSUserDefaults.standardUserDefaults dictionaryForKey:RecordDefaultsKey];
-    NSString *fingerprint = record[RecordFingerprint];
-    if (![fingerprint isKindOfClass:NSString.class]) return nil;
-    LSCertificateSummary *leaf = StoredLeaf(fingerprint);
-    if (!leaf) {
-        WKLog("local-signing", @"identity %@ is no longer in the keychain; forgetting its record", fingerprint);
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:RecordDefaultsKey];
+LSCertificateSummary *LSCheckImportedCertificate(NSData *leafDER, NSArray<NSData *> *developerCertificates,
+                                                 NSError **error) {
+    LSCertificateSummary *summary = [LSCertificateSummary summaryOfCertificate:leafDER];
+    NSError *refusal = nil;
+    if (!summary.codeSigning || !summary.teamIdentifier.length)
+        refusal = IdentityError(LSSigningIdentityErrorNotCodeSigning, WKLocalized(@"localSigning.error.notCodeSigning"));
+    else if (!developerCertificates)
+        refusal = IdentityError(LSSigningIdentityErrorNoProfile, WKLocalized(@"localSigning.error.noProfile"));
+    else if (![developerCertificates containsObject:leafDER]) {
+        WKLog("local-signing", @"import refused: %@ is not among the %lu certificates of this app's profile",
+              summary.sha1Fingerprint, (unsigned long)developerCertificates.count);
+        refusal = IdentityError(LSSigningIdentityErrorNotInProfile, WKLocalized(@"localSigning.error.notInProfile"));
+    }
+    if (refusal) {
+        if (error) *error = refusal;
         return nil;
     }
-    return [[LSSigningIdentitySummary alloc] initWithCommonName:leaf.commonName team:leaf.teamIdentifier ?: @""
-                                                       notAfter:leaf.notAfter fingerprint:leaf.sha1Fingerprint];
+    return summary;
 }
 
-+ (LSSigningIdentitySummary *)importPKCS12:(NSData *)data password:(NSString *)password error:(NSError **)error {
+@implementation LSSigningIdentityStore
+
++ (LSCertificateSummary *)storedIdentity {
+    NSString *fingerprint = [NSUserDefaults.standardUserDefaults stringForKey:FingerprintDefaultsKey];
+    if (!fingerprint) return nil;
+    NSArray<NSData *> *certificates = nil;
+    OSStatus status = StoredCertificates(&certificates);
+    if (status != errSecSuccess && status != errSecItemNotFound) {
+        WKLog("local-signing", @"identity %@ cannot be read from the keychain now (status %d)", fingerprint, (int)status);
+        return nil;
+    }
+    for (NSData *der in certificates) {
+        LSCertificateSummary *summary = [LSCertificateSummary summaryOfCertificate:der];
+        if ([summary.sha1Fingerprint isEqualToString:fingerprint]) return summary;
+    }
+    WKLog("local-signing", @"identity %@ is no longer in the keychain; forgetting it", fingerprint);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:FingerprintDefaultsKey];
+    return nil;
+}
+
++ (LSCertificateSummary *)importPKCS12:(NSData *)data password:(NSString *)password error:(NSError **)error {
     CFArrayRef imported = NULL;
     OSStatus status = SecPKCS12Import((__bridge CFDataRef)data,
         (__bridge CFDictionaryRef)@{(__bridge id)kSecImportExportPassphrase: password ?: @""}, &imported);
@@ -191,76 +194,57 @@ static SecIdentityRef CopyStoredIdentity(NSString *fingerprint) {
         if (error) *error = IdentityError(LSSigningIdentityErrorNotAnIdentity, WKLocalized(@"localSigning.error.notIdentity"));
         return nil;
     }
-    id leafRef = CFBridgingRelease(leaf);
-    id keyRef = CFBridgingRelease(key);
+    id leafRef = CFBridgingRelease(leaf), keyRef = CFBridgingRelease(key);
     NSData *leafDER = CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)leafRef));
-    LSCertificateSummary *summary = [LSCertificateSummary summaryOfCertificate:leafDER];
-    if (!summary.codeSigning || !summary.teamIdentifier.length) {
-        if (error) *error = IdentityError(LSSigningIdentityErrorNotCodeSigning, WKLocalized(@"localSigning.error.notCodeSigning"));
-        return nil;
-    }
-    NSArray<NSData *> *developerCertificates = ProfileDeveloperCertificates();
-    if (!developerCertificates) {
-        if (error) *error = IdentityError(LSSigningIdentityErrorNoProfile, WKLocalized(@"localSigning.error.noProfile"));
-        return nil;
-    }
-    if (![developerCertificates containsObject:leafDER]) {
-        WKLog("local-signing", @"import refused: %@ is not among the %lu certificates of this app's profile",
-              summary.sha1Fingerprint, (unsigned long)developerCertificates.count);
-        if (error) *error = IdentityError(LSSigningIdentityErrorNotInProfile, WKLocalized(@"localSigning.error.notInProfile"));
-        return nil;
-    }
+    LSCertificateSummary *summary = LSCheckImportedCertificate(leafDER, ProfileDeveloperCertificates(), error);
+    if (!summary) return nil;
+    LSCertificateSummary *stored = [self storedIdentity];
+    if ([stored.sha1Fingerprint isEqualToString:summary.sha1Fingerprint]) return stored;
 
-    SecAccessControlRef access = SecAccessControlCreateWithFlags(NULL, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-                                                                 kSecAccessControlUserPresence, NULL);
+    id access = CFBridgingRelease(SecAccessControlCreateWithFlags(NULL, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                                                                  kSecAccessControlUserPresence, NULL));
     if (!access) {
         if (error) *error = KeychainError(errSecParam);
         return nil;
     }
-    // One identity at a time: the old one goes only after the new one has passed every check.
-    DeleteItems();
-    NSMutableDictionary *certificate = [ItemQuery(kSecClassCertificate) mutableCopy];
-    certificate[(__bridge id)kSecValueRef] = leafRef;
-    certificate[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly;
-    NSMutableDictionary *privateKey = [ItemQuery(kSecClassKey) mutableCopy];
-    privateKey[(__bridge id)kSecValueRef] = keyRef;
-    privateKey[(__bridge id)kSecAttrAccessControl] = (__bridge_transfer id)access;
-    status = AddItem(certificate);
-    if (status == errSecSuccess) status = AddItem(privateKey);
+    NSDictionary *accessible = @{(__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly};
+    NSArray<NSDictionary *> *previous = ItemsUnderLabel();
+    NSMutableArray<NSDictionary *> *added = [NSMutableArray array];
+    NSDictionary *item = nil;
+    status = AddItem(kSecClassCertificate, leafRef, accessible, &item);
+    if (item) [added addObject:item];
+    if (status == errSecSuccess) {
+        item = nil;
+        status = AddItem(kSecClassKey, keyRef, @{(__bridge id)kSecAttrAccessControl: access}, &item);
+        if (item) [added addObject:item];
+    }
     if (status != errSecSuccess) {
-        DeleteItems();
-        [NSUserDefaults.standardUserDefaults removeObjectForKey:RecordDefaultsKey];
-        WKLog("local-signing", @"import failed storing the identity status=%d", (int)status);
+        DeleteItems(added);
+        WKLog("local-signing", @"import failed storing the identity status=%d; the previous one is kept", (int)status);
         if (error) *error = KeychainError(status);
         return nil;
     }
+    DeleteItems(previous);
+    [NSUserDefaults.standardUserDefaults setObject:summary.sha1Fingerprint forKey:FingerprintDefaultsKey];
     NSArray *chain = items.firstObject[(__bridge id)kSecImportItemCertChain];
     for (id each in [chain isKindOfClass:NSArray.class] ? chain : @[]) {
         if (CFGetTypeID((__bridge CFTypeRef)each) != SecCertificateGetTypeID()) continue;
         NSData *der = CFBridgingRelease(SecCertificateCopyData((__bridge SecCertificateRef)each));
         if ([der isEqualToData:leafDER]) continue;
-        NSMutableDictionary *link = [ItemQuery(kSecClassCertificate) mutableCopy];
-        link[(__bridge id)kSecValueRef] = each;
-        link[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly;
-        OSStatus linkStatus = AddItem(link);
+        OSStatus linkStatus = AddItem(kSecClassCertificate, each, accessible, NULL);
         // A chain certificate is a convenience: the bundled ones complete the chain without it.
         if (linkStatus != errSecSuccess && linkStatus != errSecDuplicateItem)
             WKLog("local-signing", @"chain certificate not stored status=%d", (int)linkStatus);
     }
-    [NSUserDefaults.standardUserDefaults setObject:@{RecordFingerprint: summary.sha1Fingerprint,
-                                                     RecordTeam: summary.teamIdentifier,
-                                                     RecordNotAfter: summary.notAfter}
-                                            forKey:RecordDefaultsKey];
     WKLog("local-signing", @"identity imported: %@ team %@ valid until %@", summary.sha1Fingerprint,
           summary.teamIdentifier, summary.notAfter);
-    return [[LSSigningIdentitySummary alloc] initWithCommonName:summary.commonName team:summary.teamIdentifier
-                                                       notAfter:summary.notAfter fingerprint:summary.sha1Fingerprint];
+    return summary;
 }
 
 + (BOOL)removeIdentity:(NSError **)error {
     OSStatus keyStatus = SecItemDelete((__bridge CFDictionaryRef)ItemQuery(kSecClassKey));
     OSStatus certificateStatus = SecItemDelete((__bridge CFDictionaryRef)ItemQuery(kSecClassCertificate));
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:RecordDefaultsKey];
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:FingerprintDefaultsKey];
     WKLog("local-signing", @"identity removed key=%d certificates=%d", (int)keyStatus, (int)certificateStatus);
     for (NSNumber *each in @[@(keyStatus), @(certificateStatus)]) {
         OSStatus status = (OSStatus)each.intValue;
@@ -272,65 +256,28 @@ static SecIdentityRef CopyStoredIdentity(NSString *fingerprint) {
     return YES;
 }
 
-+ (void)signContainerNamed:(NSString *)name completion:(void (^)(NSString *, NSError *))completion {
-    void (^finish)(NSString *, NSError *) = ^(NSString *cdhash, NSError *error) {
-        if (error) WKLog("local-signing", @"sign %@ failed: %@ (%@ %ld)", name, error.localizedDescription,
-                         error.domain, (long)error.code);
-        else WKLog("local-signing", @"signed %@ -> %@ cdhash %@", name, SignedContainerName, cdhash);
-        if (completion) dispatch_async(dispatch_get_main_queue(), ^{ completion(cdhash, error); });
-    };
-    if (!name.length || [name containsString:@"/"] || [name hasPrefix:@"."]) {
-        finish(nil, IdentityError(LSSigningIdentityErrorBadName, WKLocalized(@"localSigning.error.badName")));
-        return;
-    }
-    LSSigningIdentitySummary *identity = [self storedIdentity];
-    if (!identity) {
-        finish(nil, IdentityError(LSSigningIdentityErrorNoIdentity, WKLocalized(@"localSigning.error.noIdentity")));
-        return;
-    }
-    NSString *input = [self.containerDirectory stringByAppendingPathComponent:name];
-    if (![NSFileManager.defaultManager fileExistsAtPath:input]) {
-        finish(nil, IdentityError(LSSigningIdentityErrorNoContainer,
-                                  WKLocalizedFormat(@"localSigning.error.noContainer", name)));
-        return;
-    }
-    NSString *output = self.signedContainerPath, *fingerprint = identity.sha1Fingerprint;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        SecIdentityRef stored = CopyStoredIdentity(fingerprint);
-        if (!stored) {
-            finish(nil, IdentityError(LSSigningIdentityErrorNoIdentity, WKLocalized(@"localSigning.error.noIdentity")));
-            return;
-        }
-        NSMutableArray<NSData *> *candidates = [StoredCertificates() mutableCopy];
-        [candidates addObjectsFromArray:BundledChain()];
-        NSString *cdhash = nil;
-        NSError *error = nil;
-        BOOL ok = LSSignContainer(input, output, stored, candidates, LSPageContainerIdentifier, &cdhash, &error);
-        CFRelease(stored);
-        finish(ok ? cdhash : nil, ok ? nil : error);
-    });
-}
-
-+ (NSString *)containerNameFromArguments:(NSArray<NSString *> *)arguments problem:(NSString **)problem {
-    if (problem) *problem = nil;
-    NSString *value = nil;
-    NSUInteger given = 0;
-    for (NSString *argument in arguments) if ([argument hasPrefix:ArgumentPrefix]) {
-        given++;
-        value = [argument substringFromIndex:ArgumentPrefix.length];
-    }
-    if (!given) return nil;
-    NSString *reason = nil;
-    if (given > 1) reason = [NSString stringWithFormat:@"--sign-container given %lu times; pass it at most once",
-                             (unsigned long)given];
-    else if (!value.length) reason = @"--sign-container needs a file name";
-    else if ([value containsString:@"/"] || [value hasPrefix:@"."])
-        reason = @"--sign-container takes a file name inside Documents/LocalSigning, not a path";
-    if (reason) {
-        if (problem) *problem = reason;
++ (LSContainerSigner *)signerForStoredIdentity:(NSError **)error {
+    LSCertificateSummary *summary = [self storedIdentity];
+    SecIdentityRef identity = summary ? CopyStoredIdentity(summary.sha1Fingerprint) : NULL;
+    SecCertificateRef leaf = NULL;
+    SecKeyRef key = NULL;
+    if (!identity || SecIdentityCopyCertificate(identity, &leaf) != errSecSuccess ||
+        SecIdentityCopyPrivateKey(identity, &key) != errSecSuccess) {
+        if (identity) CFRelease(identity);
+        if (leaf) CFRelease(leaf);
+        if (error) *error = IdentityError(LSSigningIdentityErrorNoIdentity, WKLocalized(@"localSigning.error.noIdentity"));
         return nil;
     }
-    return value;
+    CFRelease(identity);
+    NSData *leafDER = CFBridgingRelease(SecCertificateCopyData(leaf));
+    CFRelease(leaf);
+    NSArray<NSData *> *stored = nil;
+    StoredCertificates(&stored);
+    LSContainerSigner *signer = [LSContainerSigner signerWithKey:key leafCertificate:leafDER
+                                                    certificates:[stored arrayByAddingObjectsFromArray:BundledChain()]
+                                                      identifier:LSPageContainerIdentifier error:error];
+    CFRelease(key);
+    return signer;
 }
 
 @end

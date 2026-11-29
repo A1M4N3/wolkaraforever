@@ -19,10 +19,36 @@ printf 'int page_container_entry(int x) { return x * 3 + 1; }\nint page_containe
 xcrun clang -target arm64-apple-ios17.0 -isysroot "$ios_sdk" -dynamiclib -fno-stack-protector \
     -Wl,-no_adhoc_codesign -Wl,-headerpad,0x100 "$out/fixture.c" -o "$out/page-container.unsigned.dylib"
 
-xcrun clang -fobjc-arc -Wall -Wextra -Werror -Ilauncher/LocalSigning \
-    launcher/LocalSigning/LSContainerSigner.m tests/test_container_signer.m \
+signer=(launcher/LocalSigning/LSContainerSigner.m launcher/LocalSigning/LSMachO.m launcher/LocalSigning/LSDER.m  launcher/LocalSigning/LSCodeSignature.m)
+xcrun clang -fobjc-arc -Wall -Wextra -Werror -Ilauncher/LocalSigning "${signer[@]}" tests/test_container_signer.m \
     -framework Foundation -framework Security -o "$build/test_container_signer"
 "$build/test_container_signer" "$out/page-container.unsigned.dylib" "$out"
+
+# The identity fixtures come from the system's LibreSSL, whose PKCS#12 encryption SecPKCS12Import
+# reads on every macOS; a Homebrew OpenSSL earlier in PATH would choose another.
+cat > "$out/openssl.cnf" <<'CNF'
+[req]
+distinguished_name = dn
+[dn]
+[codesigning]
+keyUsage = critical, digitalSignature
+extendedKeyUsage = codeSigning
+[plain]
+keyUsage = critical, digitalSignature
+CNF
+/usr/bin/openssl genrsa -out "$out/key.pem" 2048 2>/dev/null
+for kind in codesigning plain; do
+    /usr/bin/openssl req -x509 -new -key "$out/key.pem" -config "$out/openssl.cnf" -extensions "$kind" -days 30 \
+        -subj "/CN=Apple Development: Test Signer ($kind)/OU=TESTTEAM01" -out "$out/$kind.pem"
+    /usr/bin/openssl x509 -in "$out/$kind.pem" -outform DER -out "$out/$kind.der"
+done
+/usr/bin/openssl pkcs12 -export -inkey "$out/key.pem" -in "$out/codesigning.pem" -passout pass:fixture-password \
+    -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -out "$out/identity.p12"
+xcrun clang -fobjc-arc -Wall -Wextra -Werror -Ilauncher/LocalSigning -Ilauncher/App "${signer[@]}" \
+    launcher/LocalSigning/LSSigningIdentity.m launcher/LocalSigning/LSContainerJob.m launcher/App/ExecutionMode.m \
+    launcher/App/WKLocalization.m tests/test_local_signing_identity.m \
+    -framework Foundation -framework Security -o "$build/test_local_signing_identity"
+"$build/test_local_signing_identity" "$out/identity.p12" fixture-password "$out/codesigning.der" "$out/plain.der"
 
 xcrun clang -fobjc-arc -O1 tools/sign_guest_local.m -framework Foundation -framework Security \
     -o "$build/sign_guest_local"
@@ -38,7 +64,7 @@ done
 echo "LOCAL-SIGNING codesign and sign_guest_local --verify agree on rsa.dylib and ec.dylib"
 
 sim_sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
-for source in launcher/LocalSigning/LSContainerSigner.m launcher/LocalSigning/LSSigningIdentity.m \
+for source in "${signer[@]}" launcher/LocalSigning/LSSigningIdentity.m launcher/LocalSigning/LSContainerJob.m \
               launcher/LocalSigning/LSLocalSigningViewController.m; do
     xcrun clang -fsyntax-only -fobjc-arc -fmodules -Wall -Wextra -Werror \
         -target arm64-apple-ios17.0-simulator -isysroot "$sim_sdk" \

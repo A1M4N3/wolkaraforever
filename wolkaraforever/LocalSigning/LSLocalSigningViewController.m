@@ -1,5 +1,6 @@
 #import "LSLocalSigningViewController.h"
 
+#import "LSContainerJob.h"
 #import "LSSigningIdentity.h"
 #import "../App/WKLocalization.h"
 #import "../App/WolkaraForeverLog.h"
@@ -10,6 +11,7 @@
 @end
 
 @implementation LSLocalSigningViewController {
+    NSString *(^_executableSHA256)(void);
     UILabel *_identityName;
     UILabel *_identityDetail;
     UIButton *_importButton;
@@ -18,6 +20,11 @@
     UIButton *_signButton;
     UILabel *_signResult;
     BOOL _working;
+}
+
+- (instancetype)initWithExecutableSHA256:(NSString *(^)(void))executableSHA256 {
+    if ((self = [super initWithNibName:nil bundle:nil])) _executableSHA256 = [executableSHA256 copy];
+    return self;
 }
 
 - (void)viewDidLoad {
@@ -129,12 +136,12 @@
 }
 
 - (void)render {
-    LSSigningIdentitySummary *identity = [LSSigningIdentityStore storedIdentity];
+    LSCertificateSummary *identity = [LSSigningIdentityStore storedIdentity];
     if (identity) {
         _identityName.text = identity.commonName;
         _identityDetail.text = WKLocalizedFormat(identity.expired ? @"localSigning.identity.detailExpired"
                                                                   : @"localSigning.identity.detail",
-                                                 identity.teamIdentifier, [self dateText:identity.notAfter]);
+                                                 identity.teamIdentifier ?: @"", [self dateText:identity.notAfter]);
         _identityDetail.textColor = identity.expired ? UIColor.systemRedColor : WKMuted();
     } else {
         _identityName.text = WKLocalized(@"localSigning.identity.none");
@@ -145,7 +152,7 @@
     [self setTitle:WKLocalized(@"localSigning.remove") color:UIColor.systemRedColor on:_removeButton];
     _removeButton.hidden = identity == nil;
 
-    BOOL container = [NSFileManager.defaultManager fileExistsAtPath:LSSigningIdentityStore.unsignedContainerPath];
+    BOOL container = [NSFileManager.defaultManager fileExistsAtPath:LSContainerJob.unsignedContainerPath];
     _containerState.text = WKLocalized(container ? @"localSigning.container.ready" : @"localSigning.container.missing");
     BOOL canSign = identity && !identity.expired && container && !_working;
     [self setTitle:WKLocalized(_working ? @"localSigning.signing" : @"localSigning.sign")
@@ -211,7 +218,7 @@
     [self render];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSError *error = nil;
-        LSSigningIdentitySummary *identity = [LSSigningIdentityStore importPKCS12:data password:password error:&error];
+        LSCertificateSummary *identity = [LSSigningIdentityStore importPKCS12:data password:password error:&error];
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_working = NO;
             [self render];
@@ -243,14 +250,16 @@
     _working = YES;
     _signResult.hidden = YES;
     [self render];
-    NSString *name = LSSigningIdentityStore.unsignedContainerPath.lastPathComponent;
-    [LSSigningIdentityStore signContainerNamed:name completion:^(NSString *cdhash, NSError *error) {
+    NSString *name = LSContainerJob.unsignedContainerPath.lastPathComponent;
+    [LSContainerJob signContainerNamed:name executableSHA256:_executableSHA256
+                            completion:^(NSString *written, NSData *cdhash, NSError *error) {
         self->_working = NO;
         self->_signResult.hidden = NO;
-        if (cdhash) {
-            self->_signResult.text = WKLocalizedFormat(@"localSigning.signed",
-                                                      LSSigningIdentityStore.signedContainerPath.lastPathComponent,
-                                                      [cdhash substringToIndex:MIN((NSUInteger)16, cdhash.length)]);
+        if (written) {
+            NSMutableString *prefix = [NSMutableString string];
+            const uint8_t *bytes = cdhash.bytes;
+            for (NSUInteger i = 0; i < MIN((NSUInteger)8, cdhash.length); i++) [prefix appendFormat:@"%02x", bytes[i]];
+            self->_signResult.text = WKLocalizedFormat(@"localSigning.signed", written, prefix);
             self->_signResult.textColor = WKGold();
         } else {
             self->_signResult.text = WKLocalizedFormat(@"localSigning.notSigned", error.localizedDescription ?: @"");

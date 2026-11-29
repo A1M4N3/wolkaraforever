@@ -930,3 +930,9 @@
 "localSigning.error.noIdentity" = "Es ist keine Signieridentität gespeichert. Importiere zuerst eine in den Einstellungen.";
 "localSigning.error.noContainer" = "In Documents/LocalSigning gibt es keine %@.";
 "localSigning.error.badName" = "Der Container muss ein Dateiname in Documents/LocalSigning sein.";
+"localSigning.error.unreadableContainer" = "Die Containerdatei konnte nicht gelesen werden.";
+"localSigning.error.notContainer" = "Diese Datei ist kein unsignierter arm64-Seitencontainer.";
+"localSigning.error.identityUnusable" = "Die gespeicherte Identität kann nicht signieren: Sie ist abgelaufen, oder das Apple-Zertifikat, das sie ausgestellt hat, fehlt.";
+"localSigning.error.keyDenied" = "Face ID, Touch ID oder der Code wurde nicht bestätigt, daher wurde nichts signiert. Versuche es erneut und bestätige.";
+"localSigning.error.signingFailed" = "Der Schlüsselbund konnte die Signatur nicht erstellen. Versuche es erneut; scheitert es weiter, importiere die Identität neu.";
+"localSigning.error.writeFailed" = "Der signierte Container konnte nicht in Documents/LocalSigning gespeichert werden. Der vorherige Container ist unverändert.";

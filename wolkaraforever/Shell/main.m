@@ -28,7 +28,7 @@
 #import "../WoW/BattleNetSession.h"
 #import "../WoW/WoWViewController.h"
 #import "../WoW/BatterySaverPolicy.h"
-#import "../LocalSigning/LSSigningIdentity.h"
+#import "../LocalSigning/LSContainerJob.h"
 #import "LaunchProgressView.h"
 #import "NativeGuest.h"
 #import "SignedFileProbe.h"
@@ -112,6 +112,8 @@ static NSString *const AKChatComposerEnabledDefaultsKey = @"AKChatComposerEnable
 // A plain launch (library shown, no development arguments): a game that
 // closes cleanly ends the process so the next tap starts another app.
 @property(nonatomic) BOOL uiSession;
+// The --sign-container=<name> of this launch, until the scene first becomes active.
+@property(nonatomic, copy) NSString *pendingContainerSigning;
 @property(nonatomic) BOOL consumedImportArgument;
 // This launch's execution mode and where it came from (logged; never a path).
 @property(nonatomic) TKExecutionMode executionMode;
@@ -526,6 +528,21 @@ static NSString *AKAudioStateDescription(void) {
     [self askForSpeechOnce];
     [self reserveExecutableMemory];
     if (self.executionMode==TKExecutionModeExternalJIT) WKExternalJITDiagnosticsCheckpoint(@"lifecycle-foreground");
+    [self signPendingContainer];
+}
+
+// --sign-container=<name>: sign Documents/LocalSigning/<name> into the container this launch's
+// application loads, then carry on. It waits for the scene to be active because the signing asks
+// for Face ID, which the keychain refuses to show before then; the outcome is in the app log.
+- (void)signPendingContainer {
+    NSString *name=self.pendingContainerSigning;
+    if (!name) return;
+    self.pendingContainerSigning=nil;
+    TKApp *app=[self appFromArguments];
+    TKAppLibrary *library=self.library;
+    [LSContainerJob signContainerNamed:name executableSHA256:^NSString *{
+        return app ? [library currentSHA256OfApp:app error:NULL] : nil;
+    } completion:nil];
 }
 
 // Both of these can arrive, in either order, depending on why the app went away, so both are
@@ -699,12 +716,9 @@ static NSString *AKAudioStateDescription(void) {
     else { self.executionMode=TKExecutionModeNone;source=saveProblem; }
     self.executionModeSource=source;
     WKLog("host", @"execution mode=%s source=%@", ModeIdentifier(self.executionMode), source ?: @"none");
-    // --sign-container=<name>: sign Documents/LocalSigning/<name> into the container the runtime
-    // loads, then carry on with this launch. It runs in the background because the signing asks
-    // for Face ID, which needs this scene up; the outcome is in the app log.
-    NSString *signProblem=nil, *signName=[LSSigningIdentityStore containerNameFromArguments:arguments problem:&signProblem];
+    NSString *signProblem=nil;
+    self.pendingContainerSigning=[LSContainerJob containerNameFromArguments:arguments problem:&signProblem];
     if (signProblem) WKLog("local-signing", @"%@", signProblem);
-    else if (signName) [LSSigningIdentityStore signContainerNamed:signName completion:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(receivedMemoryWarning:)
         name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     // Any Local signing launch makes the container folder, so a fresh install
@@ -746,7 +760,7 @@ static NSString *AKAudioStateDescription(void) {
     for(NSUInteger i=1;i<arguments.count;i++) if(![arguments[i] hasPrefix:TKExecutionModeArgumentPrefix] &&
         ![arguments[i] isEqualToString:TKExecutionModeSaveArgument] &&
         ![arguments[i] isEqualToString:@"--addons-preview"] &&
-        ![arguments[i] hasPrefix:@"--sign-container="] &&
+        ![arguments[i] hasPrefix:LSContainerArgumentPrefix] &&
         !(homeSelfTest && [arguments[i] hasPrefix:@"--selftest"])) plain=NO;
     if (plain) {
         self.uiSession=YES;

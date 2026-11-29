@@ -77,7 +77,7 @@ Built by `-settingsSheet`; each row is a `UIAlertAction`.
 | Diagnostics and logs | `home.settings.diagnostics` | `-diagnostics` | — | fixture runs the block |
 | Arm / Disarm network health for next launch | `home.settings.networkHealthOn/Off`, `.title`, `.message` | inline handler | `WolkaraForever.NetworkHealth.NextLaunch` | `test_network_health.sh` |
 | Turn on / off input diagnostics | `home.settings.inputDiagnosticsOn/Off` | inline handler | `WolkaraForeverInputDiagnostics` | fixture's controller block |
-| Local signing identity | `home.settings.localSigning`, `localSigning.*` | `LSLocalSigningViewController` | keychain items labelled `local.wolkaraforever.local-signing`, `WolkaraForever.LocalSigning.Identity`, `Documents/LocalSigning/` | `test_local_signing.sh` (signer); fixture asserts the row |
+| Local signing identity | `home.settings.localSigning`, `localSigning.*` | `LSLocalSigningViewController` | keychain items labelled `local.wolkaraforever.local-signing`, `WolkaraForever.LocalSigning.Identity`, `Documents/LocalSigning/` | `test_local_signing.sh` (signer, identity import refusals, `--sign-container` argument); fixture asserts the row |
 | About and open-source licenses | `home.settings.about` | `-about` | bundle documents | fixture opens the page |
 | Technical details | `home.settings.technical`, `home.settings.details.title` | inline handler | `_startupFailure`, `_error`, `_installation.error` | fixture asserts it is absent without a failure |
 

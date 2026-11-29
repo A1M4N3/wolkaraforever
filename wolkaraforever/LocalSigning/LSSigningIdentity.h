@@ -8,9 +8,9 @@
 // control, so showing who the identity is never asks for anything. The .p12 bytes and its
 // password are used for the import and then dropped; neither is written anywhere.
 //
-// Outside the keychain only the certificate's fingerprint, Team ID and expiry are kept, in the
-// app's defaults: they say an identity exists without a keychain query. The common name shown is
-// read from the stored certificate.
+// Outside the keychain only the certificate's SHA-1 fingerprint is kept, in the app's defaults:
+// it names which keychain certificate is the identity. Everything shown is read from that
+// certificate.
 //
 // An identity is accepted only when its certificate is one of the DeveloperCertificates of the
 // provisioning profile this app was installed with. A container signed by any other certificate
@@ -18,11 +18,13 @@
 // failure to the first launch.
 
 #import <Foundation/Foundation.h>
+#import "LSContainerSigner.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT NSErrorDomain const LSSigningIdentityErrorDomain;
 
+/// Every error carries a localized description that can be shown as it is.
 typedef NS_ERROR_ENUM(LSSigningIdentityErrorDomain, LSSigningIdentityError) {
     LSSigningIdentityErrorWrongPassword = 1,
     LSSigningIdentityErrorNotAnIdentity = 2,
@@ -32,52 +34,34 @@ typedef NS_ERROR_ENUM(LSSigningIdentityErrorDomain, LSSigningIdentityError) {
     LSSigningIdentityErrorNoPasscode = 6,
     LSSigningIdentityErrorKeychain = 7,
     LSSigningIdentityErrorNoIdentity = 8,
-    LSSigningIdentityErrorNoContainer = 9,
-    LSSigningIdentityErrorBadName = 10,
 };
 
-/// The stored identity as the settings page shows it.
-@interface LSSigningIdentitySummary : NSObject
-@property (nonatomic, readonly, copy) NSString *commonName;
-@property (nonatomic, readonly, copy) NSString *teamIdentifier;
-@property (nonatomic, readonly) NSDate *notAfter;
-@property (nonatomic, readonly, copy) NSString *sha1Fingerprint;
-@property (nonatomic, readonly, getter=isExpired) BOOL expired;
-@end
+/// The checks an imported certificate must pass before anything is stored: it signs code, it
+/// carries a Team ID, and it is among `developerCertificates` (DER), the profile's list, which is
+/// nil when this build carries no profile.
+LSCertificateSummary *_Nullable LSCheckImportedCertificate(NSData *leafCertificate,
+                                                           NSArray<NSData *> *_Nullable developerCertificates,
+                                                           NSError **error);
 
 @interface LSSigningIdentityStore : NSObject
 
-/// Documents/LocalSigning, where containers are read from and written to.
-+ (NSString *)containerDirectory;
-/// The container the Settings action signs: page-container.unsigned.dylib in that folder.
-+ (NSString *)unsignedContainerPath;
-/// The signed container the runtime loads: page-container.dylib in that folder.
-+ (NSString *)signedContainerPath;
+/// The stored identity's certificate, or nil. A record whose certificate is gone from the
+/// keychain (a restore onto another device drops ThisDeviceOnly items) is forgotten; a keychain
+/// that cannot be read right now reads as nil and forgets nothing.
++ (nullable LSCertificateSummary *)storedIdentity;
 
-/// The stored identity, or nil. A record whose certificate is no longer in the keychain (a
-/// restore onto another device drops ThisDeviceOnly items) is cleared and reads as nil.
-+ (nullable LSSigningIdentitySummary *)storedIdentity;
-
-/// Imports the identity from PKCS#12 bytes. A stored identity is replaced only once the new one
-/// has passed every check; a keychain failure after that leaves none. Runs on the caller's thread; it does not ask for Face ID.
-+ (nullable LSSigningIdentitySummary *)importPKCS12:(NSData *)data password:(NSString *)password
-                                              error:(NSError **)error;
+/// Imports the identity from PKCS#12 bytes. The new identity is stored beside the old one, and
+/// the old one is deleted only once the new one is in place, so a failure keeps the old one.
+/// Runs on the caller's thread; it does not ask for Face ID.
++ (nullable LSCertificateSummary *)importPKCS12:(NSData *)data password:(NSString *)password
+                                          error:(NSError **)error;
 
 /// Deletes the key, the certificates and the record. Removing nothing succeeds.
 + (BOOL)removeIdentity:(NSError **)error;
 
-/// Signs Documents/LocalSigning/<name> into page-container.dylib with the stored identity. Runs
-/// on a background queue, because the signing is what shows Face ID and waits for it; the
-/// completion arrives on the main queue with the CodeDirectory hash or the error. The outcome
-/// is written to the app log either way.
-+ (void)signContainerNamed:(NSString *)name
-                completion:(nullable void (^)(NSString *_Nullable cdhash, NSError *_Nullable error))completion;
-
-/// The <name> of a `--sign-container=<name>` launch argument: nil without one, and nil with
-/// `problem` set when it is given more than once, empty, or anything other than a plain file
-/// name inside Documents/LocalSigning.
-+ (nullable NSString *)containerNameFromArguments:(NSArray<NSString *> *)arguments
-                                          problem:(NSString *_Nullable *_Nullable)problem;
+/// A signer for the stored identity, its chain completed from the stored chain certificates and
+/// the bundled Apple WWDR G3 and Apple Root CA. Creating it does not use the key.
++ (nullable LSContainerSigner *)signerForStoredIdentity:(NSError **)error;
 
 @end
 

@@ -934,3 +934,9 @@
 "localSigning.error.noIdentity" = "Aucune identité de signature n'est enregistrée. Importez-en une d'abord dans les réglages.";
 "localSigning.error.noContainer" = "Il n'y a pas de %@ dans Documents/LocalSigning.";
 "localSigning.error.badName" = "Le conteneur doit être un nom de fichier dans Documents/LocalSigning.";
+"localSigning.error.unreadableContainer" = "Le fichier du conteneur n'a pas pu être lu.";
+"localSigning.error.notContainer" = "Ce fichier n'est pas un conteneur de pages arm64 non signé.";
+"localSigning.error.identityUnusable" = "L'identité enregistrée ne peut pas signer : elle a expiré, ou le certificat Apple qui l'a émise est absent.";
+"localSigning.error.keyDenied" = "Face ID, Touch ID ou le code n'a pas été confirmé, rien n'a donc été signé. Réessayez et confirmez.";
+"localSigning.error.signingFailed" = "Le trousseau n'a pas pu créer la signature. Réessayez ; si l'échec persiste, importez de nouveau l'identité.";
+"localSigning.error.writeFailed" = "Le conteneur signé n'a pas pu être enregistré dans Documents/LocalSigning. Le conteneur précédent est inchangé.";

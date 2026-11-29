@@ -1477,7 +1477,10 @@ static dispatch_queue_t TKForeverUIQueue(void) {
         [AKControllerInspector.shared showPanel:!inputDiagnostics];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"home.settings.localSigning") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        (void)a; [self presentPage:[LSLocalSigningViewController new]];
+        (void)a; TKApp *app=self->_installation.app; TKAppLibrary *library=self->_library;
+        [self presentPage:[[LSLocalSigningViewController alloc] initWithExecutableSHA256:^NSString *{
+            return app ? [library currentSHA256OfApp:app error:NULL] : nil;
+        }]];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"home.settings.about") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a; [self about];

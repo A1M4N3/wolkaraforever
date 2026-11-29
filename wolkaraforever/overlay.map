@@ -249,13 +249,23 @@ wolkaraforever/NetworkHealth/tests/test_network_health.m tests/test_network_heal
 # LocalSigning: the on-device page-container signer and its signing identity
 wolkaraforever/LocalSigning/Certificates/AppleRootCA.cer launcher/LocalSigning/Certificates/AppleRootCA.cer add
 wolkaraforever/LocalSigning/Certificates/AppleWWDRCAG3.cer launcher/LocalSigning/Certificates/AppleWWDRCAG3.cer add
+wolkaraforever/LocalSigning/LSBytes.h launcher/LocalSigning/LSBytes.h add
+wolkaraforever/LocalSigning/LSCodeSignature.h launcher/LocalSigning/LSCodeSignature.h add
+wolkaraforever/LocalSigning/LSCodeSignature.m launcher/LocalSigning/LSCodeSignature.m add
+wolkaraforever/LocalSigning/LSContainerJob.h launcher/LocalSigning/LSContainerJob.h add
+wolkaraforever/LocalSigning/LSContainerJob.m launcher/LocalSigning/LSContainerJob.m add
 wolkaraforever/LocalSigning/LSContainerSigner.h launcher/LocalSigning/LSContainerSigner.h add
 wolkaraforever/LocalSigning/LSContainerSigner.m launcher/LocalSigning/LSContainerSigner.m add
+wolkaraforever/LocalSigning/LSDER.h launcher/LocalSigning/LSDER.h add
+wolkaraforever/LocalSigning/LSDER.m launcher/LocalSigning/LSDER.m add
 wolkaraforever/LocalSigning/LSLocalSigningViewController.h launcher/LocalSigning/LSLocalSigningViewController.h add
 wolkaraforever/LocalSigning/LSLocalSigningViewController.m launcher/LocalSigning/LSLocalSigningViewController.m add
+wolkaraforever/LocalSigning/LSMachO.h launcher/LocalSigning/LSMachO.h add
+wolkaraforever/LocalSigning/LSMachO.m launcher/LocalSigning/LSMachO.m add
 wolkaraforever/LocalSigning/LSSigningIdentity.h launcher/LocalSigning/LSSigningIdentity.h add
 wolkaraforever/LocalSigning/LSSigningIdentity.m launcher/LocalSigning/LSSigningIdentity.m add
 wolkaraforever/LocalSigning/tests/test_container_signer.m tests/test_container_signer.m add
+wolkaraforever/LocalSigning/tests/test_local_signing_identity.m tests/test_local_signing_identity.m add
 #
 # Input: any button, on any controller, in one stream (diagnostic)
 wolkaraforever/Input/ControllerCommandIngress.h launcher/Input/ControllerCommandIngress.h add
