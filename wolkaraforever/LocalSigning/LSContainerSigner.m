@@ -524,15 +524,6 @@ static bool ls_oid_is(ls_buf c, const uint8_t *oid, size_t n) {
     return c.len == n && memcmp(c.p, oid, n) == 0;
 }
 
-// AlgorithmIdentifier content: an OID and absent or NULL parameters (RFC 5754
-// allows both for SHA-2 digests; RSA signatures use NULL, ECDSA none).
-static bool ls_alg_id(ls_buf alg, ls_buf *oid) {
-    ls_buf null;
-    if (!ls_der_next(&alg, 0x06, oid, NULL)) return false;
-    if (alg.len && (!ls_der_next(&alg, 0x05, &null, NULL) || null.len)) return false;
-    return alg.len == 0;
-}
-
 static void ls_der_len(NSMutableData *d, size_t len) {
     if (len < 0x80) {
         uint8_t b = (uint8_t)len;
