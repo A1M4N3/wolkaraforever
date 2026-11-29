@@ -85,8 +85,8 @@ NSUInteger ls_cd_length(NSString *ident, NSString *team, NSUInteger nCodeSlots) 
 }
 
 NSData *ls_build_code_directory(NSString *ident, NSString *team, uint32_t codeLimit,
-                                uint64_t execSegBase, uint64_t execSegLimit, uint64_t execSegFlags,
-                                        NSData *reqHash, NSArray<NSData *> *pageHashes) {
+                                uint64_t execSegBase, uint64_t execSegLimit, NSData *reqHash,
+                                NSArray<NSData *> *pageHashes) {
     NSUInteger identLen = [ident dataUsingEncoding:NSUTF8StringEncoding].length + 1;
     NSUInteger teamLen = team ? [team dataUsingEncoding:NSUTF8StringEncoding].length + 1 : 0;
     uint32_t identOff = 0x58;

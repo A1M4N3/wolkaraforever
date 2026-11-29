@@ -88,6 +88,13 @@ static inline NSData *ls_sha1(NSData *data) {
 }
 #pragma clang diagnostic pop
 
+static inline NSString *ls_hex(NSData *data) {
+    NSMutableString *hex = [NSMutableString stringWithCapacity:data.length * 2];
+    const uint8_t *bytes = data.bytes;
+    for (NSUInteger i = 0; i < data.length; i++) [hex appendFormat:@"%02x", bytes[i]];
+    return hex;
+}
+
 // Untrusted bytes (certificate names, Mach-O segment names, paths) made safe
 // to print: printable ASCII other than the backslash is kept, every other
 // byte is shown as \xNN, and input past `max` bytes is cut and marked "...".
