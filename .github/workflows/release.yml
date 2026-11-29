@@ -26,13 +26,20 @@ env:
 jobs:
   ipa:
     name: Unsigned .ipa
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ env.TAG }}
           # Full history: the notes list commits since the previous tag.
           fetch-depth: 0
+
+      # The iPhone Duo's unfolded screen needs the iOS 27 SDK; macos-26 only carries Xcode 26.
+      - name: Use Xcode 27
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Decide whether there is anything to do
         id: plan
@@ -66,6 +73,22 @@ jobs:
       - name: Verify the .ipa is what a source build produces
         if: steps.plan.outputs.skip != 'true'
         run: wolkaraforever/tools/verify_ipa.sh "$IPA"
+
+      - name: Require the iOS 27 SDK in the .ipa
+        if: steps.plan.outputs.skip != 'true'
+        run: |
+          plist=$(unzip -Z1 "$IPA" | grep -E '^Payload/[^/]+\.app/Info\.plist$' | head -1)
+          unzip -p "$IPA" "$plist" > Info.plist
+          sdk=$(/usr/libexec/PlistBuddy -c 'Print :DTSDKName' Info.plist)
+          echo "DTSDKName=$sdk DTXcode=$(/usr/libexec/PlistBuddy -c 'Print :DTXcode' Info.plist) MinimumOSVersion=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' Info.plist)"
+          case "$sdk" in iphoneos27*) ;; *) echo "built against $sdk, not iOS 27"; exit 1 ;; esac
+
+      - name: Keep the .ipa as a run artifact
+        if: steps.plan.outputs.skip != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: ${{ env.IPA }}
 
       - name: Write the release notes
         if: steps.plan.outputs.skip != 'true'
