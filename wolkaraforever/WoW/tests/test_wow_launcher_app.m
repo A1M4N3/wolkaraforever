@@ -3089,7 +3089,7 @@ static NSArray<NSString *> *VisibleTexts(UIView *view) {
     assert([[settings.actions valueForKey:@"title"] isEqualToArray:
         (@[@"Verify and repair game files", @"Diagnostics and logs",
            @"Arm network health for next launch",
-           @"Turn on input diagnostics", @"About and open-source licenses", @"Cancel"])]);
+           @"Turn on input diagnostics", @"Local signing identity", @"About and open-source licenses", @"Cancel"])]);
     assert(![[settings.actions valueForKey:@"title"] containsObject:@"Manage add-ons"]);
     // Diagnostics, from the sheet: the block the item is wired to is the one that runs.
     __block NSInteger diagnostics = 0;

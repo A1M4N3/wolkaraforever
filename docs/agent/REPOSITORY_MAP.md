@@ -41,6 +41,7 @@ repository root.
 | `CoreAudio/` | `AKAudioModel`, the game's sound without iOS's audio device layer, overlaid into `translation/AKSupport/` and `launcher/WoW/`. |
 | `Chat/` | The chat composer, overlaid into `translation/AppKit/`. |
 | `NetworkHealth/` | The opt-in anonymous TCP health counter, overlaid into `runtime/`. |
+| `LocalSigning/` | The on-device page-container signer, the Local signing identity store and its Settings page, overlaid into `launcher/LocalSigning/`; Apple's public WWDR G3 and Root CA certificates ride along as bundle resources. |
 | `AppKit/` | Its test only; the AppKit adapter sources live in `Touch/` and `Chat/`. |
 | `Addons/` | The packaged add-on artifact the launcher installs. |
 | `patches/` | The maintained patches against the pinned engine — the only way `platform/` behaviour changes. |

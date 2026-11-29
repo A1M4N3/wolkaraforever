@@ -295,6 +295,7 @@ run_step "CurseForge response and request contracts" wolkaraforever/tools/test_c
 run_step "real ZIP extraction (Swift and pinned ZIPFoundation)" wolkaraforever/tools/test_addon_archive.sh || failures=$((failures+1))
 run_step "the app icon's assets and catalog" wolkaraforever/tools/test_icon_assets.sh || failures=$((failures+1))
 run_step "game file verification and repair (CASC)" wolkaraforever/tools/test_wow_launcher.sh || failures=$((failures+1))
+run_step "Local signing: the on-device container signer" wolkaraforever/tools/test_local_signing.sh || failures=$((failures+1))
 # Backup, restore, the CVar rules and the gamepad setting are the operations a user
 # cannot redo if they go wrong, and this suite was only ever run by hand.
 run_step "config, gamepad and UI backup/restore" wolkaraforever/tools/test_forever_ui.sh || failures=$((failures+1))

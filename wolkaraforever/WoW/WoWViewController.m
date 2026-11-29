@@ -15,6 +15,7 @@
 #import "DownloadStatus.h"
 #import "ForeverUI.h"
 #import "BatterySaverOptionsViewController.h"
+#import "../LocalSigning/LSLocalSigningViewController.h"
 #import "Updater.h"
 #import "../App/LaunchProgressView.h"
 #import "../Controller/ControllerInspector.h"
@@ -1474,6 +1475,9 @@ static dispatch_queue_t TKForeverUIQueue(void) {
         WKLog("ui", @"input diagnostics: %@", !inputDiagnostics?@"on":@"off");
         [AKInputRouter.shared refreshInterest];
         [AKControllerInspector.shared showPanel:!inputDiagnostics];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"home.settings.localSigning") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        (void)a; [self presentPage:[LSLocalSigningViewController new]];
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:WKLocalized(@"home.settings.about") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         (void)a; [self about];

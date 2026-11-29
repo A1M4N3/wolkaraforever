@@ -15,7 +15,7 @@
 	<key>TKPairingKeychainGroup</key>
 	<string>$(AppIdentifierPrefix)$(TOLKARA_KEYCHAIN_GROUP)</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>WolkaraForever uses Face ID to unlock the game password you chose to save on this device.</string>
+	<string>WolkaraForever uses Face ID to unlock the game password you chose to save on this device, and the signing identity you imported for Local signing.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Allow World of Warcraft in WolkaraForever to use the microphone for in-game voice chat.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

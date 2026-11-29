@@ -35,7 +35,8 @@ TABLES = {
 # Where product code lives.  platform/ is upstream's and is checked byte-for-byte by
 # check_layers.sh; the tables are ours alone.
 SOURCE_DIRS = ["wolkaraforever/Shell", "wolkaraforever/WoW", "wolkaraforever/Voice",
-               "wolkaraforever/Touch", "wolkaraforever/Input", "wolkaraforever/Controller"]
+               "wolkaraforever/Touch", "wolkaraforever/Input", "wolkaraforever/Controller",
+               "wolkaraforever/LocalSigning"]
 
 CALL = re.compile(
     r'(?:WKLocalized|WKLocalizedFormat|WKLocalizedCount|WKLocalizedCountFormat'

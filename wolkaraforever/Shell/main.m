@@ -28,6 +28,7 @@
 #import "../WoW/BattleNetSession.h"
 #import "../WoW/WoWViewController.h"
 #import "../WoW/BatterySaverPolicy.h"
+#import "../LocalSigning/LSSigningIdentity.h"
 #import "LaunchProgressView.h"
 #import "NativeGuest.h"
 #import "SignedFileProbe.h"
@@ -698,6 +699,12 @@ static NSString *AKAudioStateDescription(void) {
     else { self.executionMode=TKExecutionModeNone;source=saveProblem; }
     self.executionModeSource=source;
     WKLog("host", @"execution mode=%s source=%@", ModeIdentifier(self.executionMode), source ?: @"none");
+    // --sign-container=<name>: sign Documents/LocalSigning/<name> into the container the runtime
+    // loads, then carry on with this launch. It runs in the background because the signing asks
+    // for Face ID, which needs this scene up; the outcome is in the app log.
+    NSString *signProblem=nil, *signName=[LSSigningIdentityStore containerNameFromArguments:arguments problem:&signProblem];
+    if (signProblem) WKLog("local-signing", @"%@", signProblem);
+    else if (signName) [LSSigningIdentityStore signContainerNamed:signName completion:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(receivedMemoryWarning:)
         name:UIApplicationDidReceiveMemoryWarningNotification object:nil];
     // Any Local signing launch makes the container folder, so a fresh install
@@ -722,7 +729,7 @@ static NSString *AKAudioStateDescription(void) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(localServiceWaiting:)
         name:TKLocalServiceWaiting object:nil];
 #endif
-    // A plain launch (no arguments, or only a per-launch --execution-mode)
+    // A plain launch (no arguments, or only a per-launch --execution-mode or --sign-container)
     // shows the WoW home. Any other launch is a development run from
     // tools/: keep its plain status screen and behaviour.
     BOOL plain=YES, previewAddons=[arguments containsObject:@"--addons-preview"];
@@ -739,6 +746,7 @@ static NSString *AKAudioStateDescription(void) {
     for(NSUInteger i=1;i<arguments.count;i++) if(![arguments[i] hasPrefix:TKExecutionModeArgumentPrefix] &&
         ![arguments[i] isEqualToString:TKExecutionModeSaveArgument] &&
         ![arguments[i] isEqualToString:@"--addons-preview"] &&
+        ![arguments[i] hasPrefix:@"--sign-container="] &&
         !(homeSelfTest && [arguments[i] hasPrefix:@"--selftest"])) plain=NO;
     if (plain) {
         self.uiSession=YES;
